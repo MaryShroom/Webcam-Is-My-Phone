@@ -26,6 +26,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <queue>
+#include <poll.h>
 
 namespace {
 
@@ -213,6 +214,25 @@ bool perform_handshake(int fd) {
     return true;
 }
 
+bool send_ctrl_packet(int fd, std::mutex& send_mtx, std::string_view payload) {
+    mycam::PacketHeader hdr{};
+    hdr.msg_type = mycam::MsgType::Ctrl;
+    hdr.flags = mycam::FlagNone;
+    hdr.pts_us = 0;
+    hdr.payload_len = static_cast<uint32_t>(payload.size());
+
+    std::array<uint8_t, mycam::kHeaderSize> wire{};
+    mycam::encode_header(hdr, wire.data());
+
+    std::lock_guard<std::mutex> lk(send_mtx);
+    if (!send_all(fd, wire.data(), wire.size())) return false;
+    if (!payload.empty() &&
+        !send_all(fd, reinterpret_cast<const uint8_t*>(payload.data()), payload.size())) {
+        return false;
+        }
+        return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -351,7 +371,33 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        std::mutex fd_send_mtx;
         while (g_running.load(std::memory_order_relaxed)) {
+            const int action = ctrl_state.pending_cam_action.exchange(0, std::memory_order_acq_rel);
+            const char* ctrl_payload = nullptr;
+            switch (action) {
+                case 1: ctrl_payload = "CAM_SWITCH:toggle"; break;
+                case 2: ctrl_payload = "CAM_SWITCH:back_next"; break;
+                case 3: ctrl_payload = "CAM_SWITCH:front"; break;
+                case 4: ctrl_payload = "CAM_SWITCH:back_0"; break;
+                default: break;
+            }
+            if (ctrl_payload != nullptr) {
+                au_queue.request_flush_and_drop_stale();
+                if (!send_ctrl_packet(fd, fd_send_mtx, ctrl_payload)) {
+                    std::cerr << "[ctrl] failed to send " << ctrl_payload << "\n";
+                    break;
+                }
+            }
+
+            pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+            const int prc = ::poll(&pfd, 1, 50);
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (prc == 0) continue; // re-check pending_cam_action and g_running
+
             std::array<uint8_t, mycam::kHeaderSize> hdr_wire{};
             if (!recv_exact(fd, hdr_wire.data(), hdr_wire.size())) {
                 std::cerr << "[net] peer disconnected, reconnecting...\n";

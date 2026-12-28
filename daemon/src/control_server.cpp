@@ -203,10 +203,46 @@ std::string ControlServer::execute_command(const std::string& line) {
             << "rotation=" << state_->rotation_deg.load(std::memory_order_relaxed) << " "
             << "mirror=" << (state_->mirror_horizontal.load(std::memory_order_relaxed) ? 1 : 0) << " "
             << "letterbox=" << (state_->letterbox.load(std::memory_order_relaxed) ? 1 : 0) << " "
+            << "cam_facing=" << (state_->camera_facing.load(std::memory_order_relaxed) == 1 ? "front" : "back") << " "
+            << "back_idx=" << state_->back_cam_index.load(std::memory_order_relaxed) << " "
+            << "back_cams=" << state_->back_cam_count.load(std::memory_order_relaxed) << " "
             << "backend=" << backend_to_str(state_->backend.load(std::memory_order_relaxed)) << " "
             << "live=" << (state_->stream_live.load(std::memory_order_relaxed) ? 1 : 0) << " "
             << "frames=" << state_->frames_written.load(std::memory_order_relaxed);
         return out.str();
+    }
+
+    if (cmd == "TOGGLE_CAMERA") {
+        const int prev = state_->camera_facing.load(std::memory_order_acquire);
+        const int next = (prev == 1) ? 0 : 1;
+        state_->camera_facing.store(next, std::memory_order_release);
+        state_->pending_cam_action.store(1, std::memory_order_release);
+        return std::string("OK cam_action=toggle cam_facing=") + (next == 1 ? "front" : "back");
+    }
+
+    if (cmd == "CYCLE_BACK_CAMERA") {
+        const int count = std::max(1, state_->back_cam_count.load(std::memory_order_acquire));
+        const int next_idx = (state_->back_cam_index.load(std::memory_order_acquire) + 1) % count;
+        state_->camera_facing.store(0, std::memory_order_release);
+        state_->back_cam_index.store(next_idx, std::memory_order_release);
+        state_->pending_cam_action.store(2, std::memory_order_release);
+        return "OK cam_action=cycle_back back_idx=" + std::to_string(next_idx);
+    }
+
+    if (cmd == "SET_CAMERA") {
+        std::string mode;
+        if (!(iss >> mode)) return "ERR invalid_camera";
+        if (mode == "front") {
+            state_->pending_cam_action.store(3, std::memory_order_release);
+            state_->camera_facing.store(1, std::memory_order_release);
+            return "OK cam_facing=front";
+        }
+        if (mode == "back") {
+            state_->pending_cam_action.store(4, std::memory_order_release);
+            state_->camera_facing.store(0, std::memory_order_release);
+            return "OK cam_facing=back";
+        }
+        return "ERR invalid_camera";
     }
 
     if (cmd == "SET_ROTATION") {

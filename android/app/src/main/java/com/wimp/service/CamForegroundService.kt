@@ -40,6 +40,8 @@ class CamForegroundService : Service() {
 
         const val ACTION_START = "com.wimp.service.START"
         const val ACTION_STOP = "com.wimp.service.STOP"
+        const val ACTION_TOGGLE_CAMERA = "com.wimp.service.TOGGLE_CAMERA"
+        const val ACTION_CYCLE_BACK_CAMERA = "com.wimp.service.CYCLE_BACK_CAMERA"
     }
 
     private val running = AtomicBoolean(false)
@@ -63,10 +65,20 @@ class CamForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(Service.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_CAMERA -> {
+                activeStreamer?.toggleFrontBack()
+                return START_STICKY
+            }
+            ACTION_CYCLE_BACK_CAMERA -> {
+                activeStreamer?.cycleBackCamera()
+                return START_STICKY
+            }
         }
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

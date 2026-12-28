@@ -88,17 +88,41 @@ bool ControlClient::get_status(DaemonStatus& out, std::string* err) {
     std::istringstream iss(reply);
     std::string tok;
     iss >> tok; // "OK"
+
+    auto parse_int = [](const std::string& s, int fallback) -> int {
+        try {
+            size_t idx = 0;
+            const int v = std::stoi(s, &idx, 10);
+            return (idx == s.size()) ? v : fallback;
+        } catch (...) {
+            return fallback;
+        }
+    };
+
+    auto parse_u64 = [](const std::string& s, uint64_t fallback) -> uint64_t {
+        try {
+            size_t idx = 0;
+            const auto v = std::stoull(s, &idx, 10);
+            return (idx == s.size()) ? v : fallback;
+        } catch (...) {
+            return fallback;
+        }
+    };
+
     while (iss >> tok) {
-        auto eq = tok.find('=');
+        const auto eq = tok.find('=');
         if (eq == std::string::npos) continue;
-        std::string k = tok.substr(0, eq);
-        std::string v = tok.substr(eq + 1);
-        if (k == "rotation") out.rotation = std::stoi(v);
+        const std::string k = tok.substr(0, eq);
+        const std::string v = tok.substr(eq + 1);
+        if (k == "rotation") out.rotation = parse_int(v, out.rotation);
         else if (k == "mirror") out.mirror = (v == "1");
         else if (k == "letterbox") out.letterbox = (v == "1");
         else if (k == "backend") out.backend = v;
         else if (k == "live") out.live = (v == "1");
-        else if (k == "frames") out.frames = std::stoull(v);
+        else if (k == "frames") out.frames = parse_u64(v, out.frames);
+        else if (k == "cam_facing") out.cam_facing = v;
+        else if (k == "back_idx") out.back_idx = parse_int(v, out.back_idx);
+        else if (k == "back_cams") out.back_cams = std::max(1, parse_int(v, out.back_cams));
     }
     return true;
 }

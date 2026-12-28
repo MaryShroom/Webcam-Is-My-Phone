@@ -41,16 +41,23 @@ class CameraStreamer(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
 
-    private var lensFacing = CameraCharacteristics.LENS_FACING_BACK
     private val csdCache = AtomicReference<ByteArray?>(null)
     private var controlReaderThread: Thread? = null
     private var drainThread: Thread? = null
 
+    private val camLock = Any()
+    private var backCameraIds: List<String> = emptyList()
+    private var frontCameraId: String? = null
+    private var backCameraIndex: Int = 0
+    private var activeCameraId: String? = null
+
+    @Volatile private var lensFacing: Int = CameraCharacteristics.LENS_FACING_BACK
     @Volatile private var torchEnabled = false
     @Volatile private var afLocked = false
     @Volatile private var zoomRatio = 1.0f
     @Volatile private var manualIso: Int? = null
     @Volatile private var exposureCompensation: Int = 0
+    @Volatile private var activeCameraLabel: String = "back:0"
 
     private companion object {
         const val MSG_SPS_PPS = 3
@@ -171,12 +178,62 @@ class CameraStreamer(
                 }
             }
             "CAM_SWITCH" -> {
-                val nextFacing = when (value.lowercase()) {
-                    "front" -> CameraCharacteristics.LENS_FACING_FRONT
-                    else -> CameraCharacteristics.LENS_FACING_BACK
+                val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                val shouldReopen = synchronized(camLock) {
+                    refreshCameraListLocked(mgr)
+                    when (value.lowercase()) {
+                        "front" -> {
+                            val front = frontCameraId ?: return@synchronized false
+                            lensFacing = CameraCharacteristics.LENS_FACING_FRONT
+                            activeCameraId = front
+                            activeCameraLabel = "front"
+                            true
+                        }
+                        "back", "back_0" -> {
+                            if (backCameraIds.isEmpty()) return@synchronized false
+                            lensFacing = CameraCharacteristics.LENS_FACING_BACK
+                            backCameraIndex = 0
+                            activeCameraId = backCameraIds[0]
+                            activeCameraLabel = "back:0"
+                            true
+                        }
+                        "back_next", "cycle_back" -> {
+                            if (backCameraIds.isEmpty()) return@synchronized false
+                            lensFacing = CameraCharacteristics.LENS_FACING_BACK
+                            backCameraIndex = (backCameraIndex + 1) % backCameraIds.size
+                            activeCameraId = backCameraIds[backCameraIndex]
+                            activeCameraLabel = "back:$backCameraIndex"
+                            true
+                        }
+                        "toggle" -> {
+                            if (lensFacing == CameraCharacteristics.LENS_FACING_BACK) {
+                                val front = frontCameraId ?: return@synchronized false
+                                lensFacing = CameraCharacteristics.LENS_FACING_FRONT
+                                activeCameraId = front
+                                activeCameraLabel = "front"
+                                true
+                            } else {
+                                if (backCameraIds.isEmpty()) return@synchronized false
+                                lensFacing = CameraCharacteristics.LENS_FACING_BACK
+                                activeCameraId = backCameraIds[backCameraIndex]
+                                activeCameraLabel = "back:$backCameraIndex"
+                                true
+                            }
+                        }
+                        else -> {
+                            if (value.startsWith("id:", ignoreCase = true)) {
+                                val targetId = value.substringAfter(":")
+                                if (targetId !in mgr.cameraIdList) return@synchronized false
+                                activeCameraId = targetId
+                                activeCameraLabel = "id:$targetId"
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
                 }
-                if (nextFacing != lensFacing) {
-                    lensFacing = nextFacing
+                if (shouldReopen) {
                     camHandler.post { reopenCamera() }
                 }
             }
@@ -186,9 +243,18 @@ class CameraStreamer(
     @SuppressLint("MissingPermission")
     private fun openCamera(facing: Int) {
         val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val cameraId = mgr.cameraIdList.firstOrNull { id ->
-            mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing
-        } ?: mgr.cameraIdList.first()
+        val cameraId = synchronized(camLock) {
+            refreshCameraListLocked(mgr)
+            val chosen = activeCameraId?.takeIf { it in mgr.cameraIdList } ?: run {
+                if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    frontCameraId
+                } else {
+                    backCameraIds.getOrNull(backCameraIndex)
+                } ?: mgr.cameraIdList.firstOrNull()
+            }
+            activeCameraId = chosen
+            chosen
+        } ?: return
 
         mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
@@ -200,8 +266,20 @@ class CameraStreamer(
                 stop()
             }
             override fun onError(device: CameraDevice, error: Int) {
-                Log.e(tag, "CameraDevice error=$error")
+                Log.e(tag, "CameraDevice id=$cameraId error=$error")
                 device.close()
+                // Fallback if a secondary/physical back camera ID is rejected by the HAL.
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    val fallbackId = synchronized(camLock) {
+                        activeCameraId = null
+                        backCameraIds.firstOrNull { it != cameraId }
+                    }
+                    if (fallbackId != null) {
+                        synchronized(camLock) { activeCameraId = fallbackId }
+                        camHandler.post { openCamera(facing) }
+                        return
+                    }
+                }
                 stop()
             }
         }, camHandler)
@@ -428,5 +506,77 @@ class CameraStreamer(
         out.write(header)
         out.write(payload)
         out.flush()
+    }
+
+    private fun refreshCameraListLocked(mgr: CameraManager) {
+        val allIds = mgr.cameraIdList.toList()
+        val backs = allIds.filter { id ->
+            runCatching {
+                mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+            }.getOrDefault(false)
+        }
+
+        // Keep all back IDs by default; only drop logical IDs if they are strictly redundant
+        // and physical IDs are separately openable.
+        backCameraIds = backs
+        frontCameraId = allIds.firstOrNull { id ->
+            runCatching {
+                mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                CameraCharacteristics.LENS_FACING_FRONT
+            }.getOrDefault(false)
+        }
+        if (backCameraIndex >= backCameraIds.size) {
+            backCameraIndex = 0
+        }
+    }
+
+    fun toggleFrontBack() {
+        val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val shouldReopen = synchronized(camLock) {
+            refreshCameraListLocked(mgr)
+            if (lensFacing == CameraCharacteristics.LENS_FACING_BACK) {
+                val front = frontCameraId ?: return@synchronized false
+                lensFacing = CameraCharacteristics.LENS_FACING_FRONT
+                activeCameraId = front
+                activeCameraLabel = "front"
+                true
+            } else {
+                if (backCameraIds.isEmpty()) return@synchronized false
+                lensFacing = CameraCharacteristics.LENS_FACING_BACK
+                activeCameraId = backCameraIds[backCameraIndex]
+                activeCameraLabel = "back:$backCameraIndex"
+                true
+            }
+        }
+        if (shouldReopen) {
+            camHandler.post { reopenCamera() }
+        }
+    }
+
+    fun cycleBackCamera() {
+        val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val shouldReopen = synchronized(camLock) {
+            refreshCameraListLocked(mgr)
+            if (backCameraIds.isEmpty()) return@synchronized false
+            lensFacing = CameraCharacteristics.LENS_FACING_BACK
+            backCameraIndex = (backCameraIndex + 1) % backCameraIds.size
+            activeCameraId = backCameraIds[backCameraIndex]
+            activeCameraLabel = "back:$backCameraIndex"
+            true
+        }
+        if (shouldReopen) {
+            camHandler.post { reopenCamera() }
+        }
+    }
+
+    fun cameraStatusSummary(): String {
+        val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        return synchronized(camLock) {
+            refreshCameraListLocked(mgr)
+            val facingStr = if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) "front" else "back"
+            val idStr = activeCameraId ?: "default"
+            "cam_facing=$facingStr cam_id=$idStr back_cams=${backCameraIds.size} back_idx=$backCameraIndex label=$activeCameraLabel"
+        }
     }
 }

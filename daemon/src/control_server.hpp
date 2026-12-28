@@ -17,6 +17,10 @@ struct ControlState {
     std::atomic<int> backend{static_cast<int>(DecodeBackend::Software)};
     std::atomic<bool> stream_live{false};
     std::atomic<uint64_t> frames_written{0};
+    std::atomic<int> camera_facing{0};       // 0 = back, 1 = front
+    std::atomic<int> back_cam_index{0};
+    std::atomic<int> back_cam_count{1};
+    std::atomic<int> pending_cam_action{0};  // 0 = none, 1 = toggle, 2 = cycle_back, 3 = set_front, 4 = set_back
 };
 
 class ControlServer {

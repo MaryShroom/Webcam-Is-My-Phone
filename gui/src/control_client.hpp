@@ -14,6 +14,9 @@ struct DaemonStatus {
     bool live = false;
     uint64_t frames = 0;
     std::string raw;
+    std::string cam_facing = "back";
+    int back_idx = 0;
+    int back_cams = 1;
 };
 
 class ControlClient {
