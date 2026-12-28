@@ -81,9 +81,15 @@ void UsbForwardWatcher::request_rearm(const char* reason) {
 }
 
 bool UsbForwardWatcher::query_adb_state(std::string& out_state) const {
+    std::string serial_snapshot;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        serial_snapshot = serial_;
+    }
+
     std::string cmd;
-    if (serial_.empty()) cmd = "adb get-state 2>&1";
-    else cmd = "adb -s " + shell_quote(serial_) + " get-state 2>&1";
+    if (serial_snapshot.empty()) cmd = "adb get-state 2>&1";
+    else cmd = "adb -s " + shell_quote(serial_snapshot) + " get-state 2>&1";
 
     const int rc = run_cmd_capture(cmd, out_state);
     while (!out_state.empty() && (out_state.back() == '\n' || out_state.back() == '\r' || out_state.back() == ' ')) {
@@ -93,15 +99,21 @@ bool UsbForwardWatcher::query_adb_state(std::string& out_state) const {
 }
 
 bool UsbForwardWatcher::apply_forward() const {
+    std::string serial_snapshot;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        serial_snapshot = serial_;
+    }
+
     const std::string port_str = std::to_string(host_port_);
     std::string cmd;
-    if (serial_.empty()) {
+    if (serial_snapshot.empty()) {
         cmd = "adb forward tcp:" + port_str +
-              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+        " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
     } else {
-        cmd = "adb -s " + shell_quote(serial_) +
-              " forward tcp:" + port_str +
-              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+        cmd = "adb -s " + shell_quote(serial_snapshot) +
+        " forward tcp:" + port_str +
+        " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
     }
     std::string out;
     const int rc = run_cmd_capture(cmd, out);
@@ -204,4 +216,12 @@ void UsbForwardWatcher::udev_loop() {
 
     ::udev_monitor_unref(mon);
     ::udev_unref(udev_ctx);
+}
+
+void UsbForwardWatcher::set_serial(std::string serial) {
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        serial_ = std::move(serial);
+    }
+    request_rearm("set-serial");
 }

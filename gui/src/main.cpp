@@ -14,14 +14,51 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <array>
+#include <sstream>
 
 namespace {
 
-    const char* cmd_status_text(bool ok, const std::string& last_msg, const std::string& last_err) {
-        if (!last_err.empty()) return last_err.c_str();
-        if (!last_msg.empty()) return last_msg.c_str();
-        return ok ? "Ready" : "Disconnected";
+const char* cmd_status_text(bool ok, const std::string& last_msg, const std::string& last_err) {
+    if (!last_err.empty()) return last_err.c_str();
+    if (!last_msg.empty()) return last_msg.c_str();
+    return ok ? "Ready" : "Disconnected";
+}
+
+struct AdbDevice {
+    std::string serial;
+    std::string state; // "device", "unauthorized", "offline"
+};
+
+std::vector<AdbDevice> fetch_adb_devices() {
+    std::vector<AdbDevice> out;
+    FILE* pipe = ::popen("adb devices 2>/dev/null", "r");
+    if (!pipe) return out;
+
+    std::array<char, 256> buf{};
+    std::string output;
+    while (std::fgets(buf.data(), static_cast<int>(buf.size()), pipe)) {
+        output += buf.data();
     }
+    ::pclose(pipe);
+
+    std::istringstream iss(output);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty() || line.rfind("List of devices", 0) == 0) continue;
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        std::string serial = line.substr(0, tab);
+        std::string state = line.substr(tab + 1);
+        while (!state.empty() && (state.back() == '\r' || state.back() == '\n' || state.back() == ' ')) {
+            state.pop_back();
+        }
+        if (!serial.empty()) {
+            out.push_back(AdbDevice{std::move(serial), std::move(state)});
+        }
+    }
+    return out;
+}
 
 } // namespace
 
@@ -81,6 +118,10 @@ int main(int argc, char** argv) {
     float stream_fps = 0.0f;
     std::string last_cmd_msg;
     std::string last_err;
+
+    std::vector<AdbDevice> adb_devices;
+    int selected_adb_idx = -1;
+    std::string active_serial;
 
     uint64_t frame_idx = 0;
     int last_fitted_w = 0;
@@ -208,6 +249,70 @@ int main(int argc, char** argv) {
         ImGui::Text("Frames: %llu | SHM seq: %llu",
                     static_cast<unsigned long long>(status.frames),
                     static_cast<unsigned long long>(shm.last_seq()));
+
+        // ADB Devices
+        ImGui::Separator();
+        ImGui::Text("ADB Device: %s", active_serial.empty() ? "(auto/default)" : active_serial.c_str());
+
+        if (ImGui::Button("Refresh ADB")) {
+            adb_devices = fetch_adb_devices();
+            selected_adb_idx = -1;
+            for (int i = 0; i < static_cast<int>(adb_devices.size()); ++i) {
+                if (!active_serial.empty() && adb_devices[i].serial == active_serial) {
+                    selected_adb_idx = i;
+                    break;
+                }
+                if (selected_adb_idx < 0 && adb_devices[i].state == "device") {
+                    selected_adb_idx = i;
+                }
+            }
+            last_cmd_msg = "Found " + std::to_string(adb_devices.size()) + " ADB entry(s)";
+            last_err.clear();
+        }
+
+        std::vector<std::string> combo_labels;
+        std::vector<const char*> combo_ptrs;
+        combo_labels.reserve(adb_devices.size());
+        combo_ptrs.reserve(adb_devices.size());
+        for (const auto& d : adb_devices) {
+            combo_labels.push_back(d.serial + " (" + d.state + ")");
+            combo_ptrs.push_back(combo_labels.back().c_str());
+        }
+
+        if (combo_ptrs.empty()) {
+            ImGui::BeginDisabled();
+            int dummy = 0;
+            const char* empty_items[] = {"<no devices>"};
+            ImGui::Combo("Serial", &dummy, empty_items, 1);
+            ImGui::EndDisabled();
+        } else {
+            if (selected_adb_idx < 0 || selected_adb_idx >= static_cast<int>(combo_ptrs.size())) {
+                selected_adb_idx = 0;
+            }
+            ImGui::Combo("Serial", &selected_adb_idx, combo_ptrs.data(), static_cast<int>(combo_ptrs.size()));
+        }
+
+        ImGui::SameLine();
+        const bool can_apply = !adb_devices.empty() && selected_adb_idx >= 0 &&
+        selected_adb_idx < static_cast<int>(adb_devices.size());
+        if (!can_apply) ImGui::BeginDisabled();
+        if (ImGui::Button("Apply Serial")) {
+            const std::string& chosen = adb_devices[selected_adb_idx].serial;
+            std::string reply, err;
+            if (ctrl.send_command("SET_SERIAL " + chosen, reply, &err)) {
+                active_serial = chosen;
+                std::string rearm_reply, rearm_err;
+                if (ctrl.send_command("REARM_ADB", rearm_reply, &rearm_err)) {
+                    last_cmd_msg = reply + " | " + rearm_reply;
+                } else {
+                    last_cmd_msg = reply + " (rearm: " + rearm_err + ")";
+                }
+                last_err.clear();
+            } else {
+                last_err = err;
+            }
+        }
+        if (!can_apply) ImGui::EndDisabled();
 
         // Camera
         ImGui::Separator();

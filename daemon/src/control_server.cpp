@@ -272,6 +272,22 @@ std::string ControlServer::execute_command(const std::string& line) {
         return "OK letterbox=" + std::to_string(val);
     }
 
+    if (cmd == "SET_SERIAL") {
+        std::string serial;
+        if (!(iss >> serial)) return "ERR invalid_serial";
+        {
+            std::lock_guard<std::mutex> lk(state_->serial_mtx);
+            state_->adb_serial = serial;
+        }
+        state_->rearm_adb_requested.store(true, std::memory_order_release);
+        return "OK serial=" + serial;
+    }
+
+    if (cmd == "REARM_ADB") {
+        state_->rearm_adb_requested.store(true, std::memory_order_release);
+        return "OK rearm_queued";
+    }
+
     return "ERR unknown_command";
 }
 

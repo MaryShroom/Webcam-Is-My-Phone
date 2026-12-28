@@ -282,6 +282,8 @@ int main(int argc, char** argv) {
     if (manage_adb_forward) watcher.start();
 
     wimp::ControlState ctrl_state;
+    { std::lock_guard<std::mutex> lk(ctrl_state.serial_mtx); ctrl_state.adb_serial = serial; }
+
     wimp::ControlServer ctrl_server;
     ctrl_server.start(wimp::ControlServer::default_socket_path(), ctrl_state);
 
@@ -360,6 +362,19 @@ int main(int argc, char** argv) {
     int backoff_ms = 250;
 
     while (g_running.load(std::memory_order_relaxed)) {
+        if (ctrl_state.rearm_adb_requested.exchange(false, std::memory_order_acq_rel)) {
+            std::string next_serial;
+            {
+                std::lock_guard<std::mutex> lk(ctrl_state.serial_mtx);
+                next_serial = ctrl_state.adb_serial;
+            }
+            if (!next_serial.empty()) {
+                watcher.set_serial(next_serial);
+            } else if (manage_adb_forward) {
+                watcher.request_rearm("gui-rearm");
+            }
+        }
+
         const int fd = connect_loopback("127.0.0.1", port);
         if (fd < 0) {
             ++connect_failures;
@@ -384,6 +399,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        bool session_ok = true;
         std::mutex fd_send_mtx;
         while (g_running.load(std::memory_order_relaxed)) {
             const int action = ctrl_state.pending_cam_action.exchange(0, std::memory_order_acq_rel);
@@ -448,14 +464,20 @@ int main(int argc, char** argv) {
                     pong.payload_len = 0;
                     std::array<uint8_t, mycam::kHeaderSize> pong_wire{};
                     mycam::encode_header(pong, pong_wire.data());
-                    if (!send_all(fd, pong_wire.data(), pong_wire.size())) {
-                        g_running.store(false, std::memory_order_relaxed);
+                    bool ok = false;
+                    {
+                        std::lock_guard<std::mutex> lk(fd_send_mtx);
+                        ok = send_all(fd, pong_wire.data(), pong_wire.size());
+                    }
+                    if (!ok) {
+                        session_ok = false;
                     }
                     break;
                 }
                 default:
                     break;
             }
+            if (!session_ok) break;
         }
 
         au_queue.request_flush_and_drop_stale();

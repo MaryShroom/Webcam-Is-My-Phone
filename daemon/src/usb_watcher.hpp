@@ -24,6 +24,8 @@ public:
     // Can also be called by the socket loop when EOF/connect fails repeatedly.
     void request_rearm(const char* reason);
 
+    void set_serial(std::string serial);
+
 private:
     void udev_loop();
     void rearm_loop();
@@ -37,7 +39,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> generation_{0};
 
-    std::mutex mtx_;
+    mutable std::mutex mtx_;
     std::condition_variable cv_;
     bool pending_rearm_{false};
 
