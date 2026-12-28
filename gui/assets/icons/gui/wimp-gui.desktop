@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WIMP
+Comment=Webcam Is My Phone preview and control GUI
+Exec=/home/notuser/.local/bin/wimp-gui
+Icon=wimp-gui
+Terminal=false
+Categories=AudioVideo;Video;Utility;

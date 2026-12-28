@@ -14,6 +14,24 @@ FetchContent_GetProperties(imgui SOURCE_DIR WIMP_IMGUI_DIR)
 
 set(WIMP_IMGUI_DIR "${imgui_SOURCE_DIR}")
 
+include(GNUInstallDirs)
+
+set(WIMP_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/gui")
+
+if(EXISTS "${WIMP_ICON_DIR}/wimp-gui.desktop")
+    install(FILES "${WIMP_ICON_DIR}/wimp-gui.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
+endif()
+
+foreach(sz IN ITEMS 16 32 48 64 128 256 512)
+    set(icon_file "${WIMP_ICON_DIR}/wimp-gui-${sz}.png")
+    if(EXISTS "${icon_file}")
+        install(FILES "${icon_file}"
+                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/${sz}x${sz}/apps"
+                RENAME "wimp-gui.png")
+    endif()
+endforeach()
+
 add_executable(wimp-gui
     src/main.cpp
     src/shm_reader.cpp
@@ -44,3 +62,4 @@ if(UNIX AND NOT APPLE)
 endif()
 
 target_compile_options(wimp-gui PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS wimp-gui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

@@ -4,6 +4,22 @@ Low-latency Android-to-Linux H.264 webcam streaming over ADB with hardware-accel
 
 ---
 
+## Project Layout
+
+```text
+.
+├── android/          # Kotlin camera sender (CameraStreamer, CamForegroundService, MainActivity)
+├── common/           # Shared Annex-B parser, AU ring buffer, protocol, ingest loop
+├── daemon/           # C++20 daemon (decode, transform, pacer, V4L2 sink, SHM preview, control server)
+├── gui/              # SDL2 + Dear ImGui preview & control client
+├── scripts/          # wimp-v4l2-helper and wimp.service.example
+├── tools/            # mock.cpp test sender
+├── CMakeLists.txt
+└── TODO.md
+```
+
+---
+
 ## 1. Build Host Daemon & GUI
 
 ```fish
@@ -33,7 +49,7 @@ sudo install -o root -g root -m 0755 scripts/wimp-v4l2-helper /usr/local/bin/wim
 bash -n /usr/local/bin/wimp-v4l2-helper
 
 install -Dm755 build/daemon/wimp ~/.local/bin/wimp
-install -Dm644 scripts/wimp.service ~/.config/systemd/user/wimp.service
+install -Dm644 scripts/wimp.service.example ~/.config/systemd/user/wimp.service
 ```
 
 ### Add narrow `NOPASSWD` sudoers rule
