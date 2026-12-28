@@ -1,5 +1,8 @@
 #include "protocol.hpp"
+#include "usb_watcher.hpp"
 
+#include <algorithm>
+#include <array>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -7,11 +10,9 @@
 #include <csignal>
 #include <cstring>
 #include <iostream>
-#include <libudev.h>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -22,7 +23,6 @@ constexpr uint16_t kDefaultPort = 5555;
 constexpr uint32_t kMaxPayloadBytes = 16u * 1024u * 1024u;
 
 std::atomic<bool> g_running{true};
-std::atomic<bool> g_usb_dirty{true};
 
 void handle_signal(int) {
     g_running.store(false, std::memory_order_relaxed);
@@ -82,81 +82,6 @@ int connect_loopback(const char* ip, uint16_t port) {
         return -1;
     }
     return fd;
-}
-
-bool run_adb_forward(const std::string& serial, uint16_t port) {
-    std::vector<std::string> args;
-    args.push_back("adb");
-    if (!serial.empty()) {
-        args.push_back("-s");
-        args.push_back(serial);
-    }
-    args.push_back("forward");
-    args.push_back("tcp:" + std::to_string(port));
-    args.push_back("localabstract:mycam");
-
-    std::vector<char*> argv;
-    argv.reserve(args.size() + 1);
-    for (auto& s : args) argv.push_back(s.data());
-    argv.push_back(nullptr);
-
-    pid_t pid = ::fork();
-    if (pid < 0) return false;
-    if (pid == 0) {
-        ::execvp("adb", argv.data());
-        _exit(127);
-    }
-
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return false;
-    }
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-void udev_watch_thread() {
-    udev* udev_ctx = udev_new();
-    if (!udev_ctx) {
-        std::cerr << "[udev] udev_new() failed; falling back to timer backoff\n";
-        return;
-    }
-
-    udev_monitor* mon = udev_monitor_new_from_netlink(udev_ctx, "udev");
-    if (!mon) {
-        udev_unref(udev_ctx);
-        return;
-    }
-
-    udev_monitor_filter_add_match_subsystem_devtype(mon, "usb", "usb_device");
-    udev_monitor_enable_receiving(mon);
-    const int mon_fd = udev_monitor_get_fd(mon);
-
-    while (g_running.load(std::memory_order_relaxed)) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(mon_fd, &rfds);
-
-        timeval tv{};
-        tv.tv_sec = 1;
-        tv.tv_usec = 0;
-
-        const int rc = ::select(mon_fd + 1, &rfds, nullptr, nullptr, &tv);
-        if (rc > 0 && FD_ISSET(mon_fd, &rfds)) {
-            udev_device* dev = udev_monitor_receive_device(mon);
-            if (dev) {
-                const char* action = udev_device_get_action(dev);
-                if (action && (std::strcmp(action, "add") == 0 ||
-                    std::strcmp(action, "remove") == 0)) {
-                    std::cout << "[udev] USB device " << action << "\n";
-                g_usb_dirty.store(true, std::memory_order_release);
-                    }
-                    udev_device_unref(dev);
-            }
-        }
-    }
-
-    udev_monitor_unref(mon);
-    udev_unref(udev_ctx);
 }
 
 bool perform_handshake(int fd) {
@@ -224,26 +149,35 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, handle_signal);
     std::signal(SIGPIPE, SIG_IGN);
 
-    std::thread udev_thread(udev_watch_thread);
+    UsbForwardWatcher watcher(serial, port, "mycam");
+    if (manage_adb_forward) watcher.start();
 
+    constexpr int kRearmAfterConnectFails = 4;
+    int connect_failures = 0;
     int backoff_ms = 250;
-    while (g_running.load(std::memory_order_relaxed)) {
-        if (manage_adb_forward && g_usb_dirty.exchange(false, std::memory_order_acq_rel)) {
-            if (!run_adb_forward(serial, port))
-                std::cerr << "[adb] forward re-arm failed (device offline?)\n";
-        }
 
+    while (g_running.load(std::memory_order_relaxed)) {
         const int fd = connect_loopback("127.0.0.1", port);
         if (fd < 0) {
+            ++connect_failures;
+            if (manage_adb_forward && connect_failures >= kRearmAfterConnectFails) {
+                watcher.request_rearm("net-retry");
+                connect_failures = 0;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
             backoff_ms = std::min(backoff_ms * 2, 3000);
             continue;
         }
 
+        connect_failures = 0;
         backoff_ms = 250;
+
         if (!perform_handshake(fd)) {
             std::cerr << "[net] handshake failed, closing socket\n";
             ::close(fd);
+            if (manage_adb_forward) {
+                watcher.request_rearm("handshake-failed");
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
@@ -280,11 +214,11 @@ int main(int argc, char** argv) {
         }
 
         ::close(fd);
-        g_usb_dirty.store(true, std::memory_order_release);
+        if (manage_adb_forward) {
+            watcher.request_rearm("peer-eof");
+        }
     }
 
-    g_running.store(false, std::memory_order_release);
-    if (udev_thread.joinable()) udev_thread.join();
-
+    watcher.stop();
     return 0;
 }

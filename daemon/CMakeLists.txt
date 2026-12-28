@@ -6,6 +6,7 @@ pkg_check_modules(SWSCALE REQUIRED IMPORTED_TARGET libswscale)
 
 add_executable(wimp
     src/main.cpp
+    src/usb_watcher.cpp
 )
 
 target_include_directories(wimp
