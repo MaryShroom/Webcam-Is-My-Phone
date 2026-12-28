@@ -164,7 +164,7 @@ adb -s XXXXXXXXXXXXXXX forward tcp:5555 localabstract:mycam
 The daemon exposes a newline-delimited ASCII UNIX socket at `/run/user/$UID/wimp.sock` and a seqlock-synchronized preview buffer at `/dev/shm/wimp_preview`.
 
 ### Check status
-```bash
+```fish
 printf "GET_STATUS\n" | socat -t 1 - UNIX-CONNECT:/run/user/(id -u)/wimp.sock
 ```
 

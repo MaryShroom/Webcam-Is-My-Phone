@@ -81,7 +81,10 @@ void UsbForwardWatcher::request_rearm(const char* reason) {
 }
 
 bool UsbForwardWatcher::query_adb_state(std::string& out_state) const {
-    const std::string cmd = "adb -s " + shell_quote(serial_) + " get-state 2>&1";
+    std::string cmd;
+    if (serial_.empty()) cmd = "adb get-state 2>&1";
+    else cmd = "adb -s " + shell_quote(serial_) + " get-state 2>&1";
+
     const int rc = run_cmd_capture(cmd, out_state);
     while (!out_state.empty() && (out_state.back() == '\n' || out_state.back() == '\r' || out_state.back() == ' ')) {
         out_state.pop_back();
@@ -91,9 +94,15 @@ bool UsbForwardWatcher::query_adb_state(std::string& out_state) const {
 
 bool UsbForwardWatcher::apply_forward() const {
     const std::string port_str = std::to_string(host_port_);
-    const std::string cmd = "adb -s " + shell_quote(serial_) +
-    " forward tcp:" + port_str +
-    " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+    std::string cmd;
+    if (serial_.empty()) {
+        cmd = "adb forward tcp:" + port_str +
+              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+    } else {
+        cmd = "adb -s " + shell_quote(serial_) +
+              " forward tcp:" + port_str +
+              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+    }
     std::string out;
     const int rc = run_cmd_capture(cmd, out);
     if (rc == 0) {
