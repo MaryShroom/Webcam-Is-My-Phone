@@ -30,11 +30,11 @@ Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `I
 - [x] Validate `/dev/video10` with `v4l2-ctl --all` and test capture in Chromium/OBS/PipeWire.
 
 ## Phase 4: C++20 Daemon (Decode, Rotate, Pacing, Sink)
-- [ ] Implement socket ingest + ring buffer with drop-to-latest-IDR recovery on stall.
-- [ ] Decode Annex-B H.264 via `libavcodec` (NVDEC/CUDA or VA-API primary, software `h264` fallback).
-- [ ] Convert colorspace (`NV12`/`YUYV`) and apply 90/180/270 rotation + mirror without renegotiating V4L2 caps mid-stream.
-- [ ] Emit a static "Reconnecting / Offline" frame when ADB drops so downstream apps stay alive.
-- [ ] Expose local UNIX control socket + shared memory (`shm_open`) preview buffer for the GUI.
+- [x] Implement socket ingest + ring buffer with drop-to-latest-IDR recovery on stall.
+- [x] Decode Annex-B H.264 via `libavcodec` (NVDEC/CUDA or VA-API primary, software `h264` fallback).
+- [x] Convert colorspace (`NV12`/`YUYV`) and apply 90/180/270 rotation + mirror without renegotiating V4L2 caps mid-stream.
+- [x] Emit a static "Reconnecting / Offline" frame when ADB drops so downstream apps stay alive.
+- [x] Expose local UNIX control socket + shared memory (`shm_open`) preview buffer for the GUI.
 
 ## Phase 5: GUI & Packaging
 - [ ] Build SDL2 + Dear ImGui preview/control window (live texture, FPS/latency readout, reconnect button, camera controls).

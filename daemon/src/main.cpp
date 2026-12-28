@@ -1,5 +1,11 @@
 #include "protocol.hpp"
 #include "usb_watcher.hpp"
+#include "control_server.hpp"
+#include "decoder.hpp"
+#include "pacer.hpp"
+#include "shm_preview.hpp"
+#include "transform.hpp"
+#include "v4l2_sink.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,8 +23,78 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <condition_variable>
+#include <mutex>
+#include <queue>
 
 namespace {
+
+struct AccessUnit {
+    mycam::MsgType type = mycam::MsgType::PFrame;
+    uint64_t pts_us = 0;
+    std::vector<uint8_t> data;
+};
+
+struct AccessUnitQueue {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::queue<AccessUnit> q;
+    bool flush_pending = false;
+    bool closed = false;
+
+    void push(AccessUnit au) {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (closed) return;
+            // Drop stale backlog if the decoder falls behind; keep IDR/SPS_PPS priority.
+            if (q.size() > 16 && au.type != mycam::MsgType::Idr && au.type != mycam::MsgType::SpsPps) {
+                return;
+            }
+            q.push(std::move(au));
+        }
+        cv.notify_one();
+    }
+
+    void request_flush_and_drop_stale() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            std::queue<AccessUnit> empty;
+            q.swap(empty);
+            flush_pending = true;
+        }
+        cv.notify_one();
+    }
+
+    bool pop(AccessUnit& out, bool& out_flush) {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&] { return closed || flush_pending || !q.empty(); });
+        out_flush = flush_pending;
+        flush_pending = false;
+        if (q.empty()) {
+            return !closed;
+        }
+        out = std::move(q.front());
+        q.pop();
+        return true;
+    }
+
+    void close() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            closed = true;
+        }
+        cv.notify_all();
+    }
+};
+
+RotationDeg to_rotation_deg(int deg) {
+    switch (deg) {
+        case 90:  return RotationDeg::Rot90;
+        case 180: return RotationDeg::Rot180;
+        case 270: return RotationDeg::Rot270;
+        default:  return RotationDeg::Rot0;
+    }
+}
 
 constexpr uint16_t kDefaultPort = 5555;
 constexpr uint32_t kMaxPayloadBytes = 16u * 1024u * 1024u;
@@ -168,6 +244,84 @@ int main(int argc, char** argv) {
     UsbForwardWatcher watcher(serial, port, "mycam");
     if (manage_adb_forward) watcher.start();
 
+    constexpr int kOutW = 1280;
+    constexpr int kOutH = 720;
+    constexpr int kOutFps = 30;
+
+    wimp::ControlState ctrl_state;
+    wimp::ControlServer ctrl_server;
+    ctrl_server.start(wimp::ControlServer::default_socket_path(), ctrl_state);
+
+    V4l2Sink sink({.device = "/dev/video10", .width = kOutW, .height = kOutH, .fps = kOutFps});
+    sink.open();
+
+    wimp::ShmPreviewWriter preview;
+    preview.open("/wimp_preview", kOutW, kOutH);
+
+    SharedFrameSlot slot;
+    AccessUnitQueue au_queue;
+
+    std::thread pacer_thread([&] {
+        run_pacer_loop(sink, slot, g_running, &preview, &ctrl_state);
+    });
+
+    std::thread decode_thread([&] {
+        H264Decoder decoder;
+        if (decoder.init()) {
+            ctrl_state.backend.store(static_cast<int>(decoder.backend()), std::memory_order_release);
+        }
+
+        FrameTransform transform;
+        AVFrame* decoded = av_frame_alloc();
+        std::vector<uint8_t> bgr4;
+        std::vector<uint8_t> cached_sps_pps;
+
+        while (true) {
+            AccessUnit au{};
+            bool do_flush = false;
+            if (!au_queue.pop(au, do_flush)) break;
+
+            if (do_flush) decoder.flush();
+
+            if (au.data.empty()) continue;
+
+            if (au.type == mycam::MsgType::SpsPps) cached_sps_pps = au.data;
+
+            // Prepend cached SPS/PPS on IDR if the sender didn't bundle them.
+            std::vector<uint8_t> annexed;
+            const std::vector<uint8_t>* feed = &au.data;
+            if (au.type == mycam::MsgType::Idr && !cached_sps_pps.empty()) {
+                annexed.reserve(cached_sps_pps.size() + au.data.size());
+                annexed.insert(annexed.end(), cached_sps_pps.begin(), cached_sps_pps.end());
+                annexed.insert(annexed.end(), au.data.begin(), au.data.end());
+                feed = &annexed;
+            }
+
+            bool is_hw = false;
+            if (!decoder.decode_au(std::span<const uint8_t>(feed->data(), feed->size()),
+                au.pts_us, decoded, is_hw)) continue;
+
+            TransformConfig cfg{
+                .out_width = kOutW,
+                .out_height = kOutH,
+                .rotation = to_rotation_deg(ctrl_state.rotation_deg.load(std::memory_order_acquire)),
+                            .mirror_horizontal = ctrl_state.mirror_horizontal.load(std::memory_order_acquire),
+                            .letterbox = ctrl_state.letterbox.load(std::memory_order_acquire),
+            };
+
+            if (transform.apply(decoded, cfg, bgr4)) {
+                std::lock_guard<std::mutex> lk(slot.mtx);
+                slot.latest_bgr4 = bgr4;
+                slot.last_live_tp = std::chrono::steady_clock::now();
+                slot.has_live = true;
+            }
+        }
+
+        if (decoded) {
+            av_frame_free(&decoded);
+        }
+    });
+
     constexpr int kRearmAfterConnectFails = 4;
     int connect_failures = 0;
     int backoff_ms = 250;
@@ -190,6 +344,7 @@ int main(int argc, char** argv) {
 
         if (!perform_handshake(fd)) {
             std::cerr << "[net] handshake failed, closing socket\n";
+            au_queue.request_flush_and_drop_stale();
             ::close(fd);
             if (manage_adb_forward) watcher.request_rearm("handshake-failed");
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -224,6 +379,9 @@ int main(int argc, char** argv) {
                         std::fwrite(payload.data(), 1, payload.size(), stdout);
                         std::fflush(stdout);
                     }
+                    if (!payload.empty()) {
+                        au_queue.push(AccessUnit{hdr.msg_type, hdr.pts_us, std::move(payload)});
+                    }
                     break;
                 case mycam::MsgType::Ping: {
                     mycam::PacketHeader pong = hdr;
@@ -241,10 +399,19 @@ int main(int argc, char** argv) {
             }
         }
 
+        au_queue.request_flush_and_drop_stale();
         ::close(fd);
         if (manage_adb_forward) watcher.request_rearm("peer-eof");
     }
 
+    g_running.store(false, std::memory_order_release);
+    au_queue.close();
+    if (decode_thread.joinable()) decode_thread.join();
+    if (pacer_thread.joinable()) pacer_thread.join();
+    ctrl_server.stop();
+    preview.close();
+    preview.unlink();
+    sink.close();
     watcher.stop();
     return 0;
 }
