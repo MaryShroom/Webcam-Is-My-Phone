@@ -20,9 +20,21 @@ Low-latency Android-to-Linux H.264 webcam streaming over ADB with hardware-accel
 
 ---
 
+### Host dependencies 
+
+On Arch / CachyOS:
+```fish
+sudo pacman -S cmake ninja ffmpeg libudev sdl2  # + imgui if building GUI
+```
+
+On Ubuntu 24.04:
+```bash
+sudo apt install cmake ninja-build libavcodec-dev libavutil-dev libswscale-dev libudev-dev libsdl2-dev
+```
+
 ## 1. Build Host Daemon & GUI
 
-```fish
+```bash
 cmake -S . -B build -G Ninja -DWIMP_BUILD_GUI=ON
 cmake --build build --target wimp wimp-gui -j
 ```
@@ -32,7 +44,7 @@ Binaries generated:
 - `build/gui/wimp-gui` — SDL2 + Dear ImGui preview and control window
 
 To build only the daemon (without GUI):
-```fish
+```bash
 cmake -S . -B build -G Ninja -DWIMP_BUILD_GUI=OFF
 cmake --build build --target wimp -j
 ```
@@ -44,7 +56,7 @@ cmake --build build --target wimp -j
 The helper script lives at `/usr/local/bin/wimp-v4l2-helper` (owned by `root:root`, mode `0755`) so the unprivileged `systemd --user` unit can load and unload `v4l2loopback` on demand without leaving the module loaded when idle.
 
 ### Install binaries & unit
-```fish
+```bash
 sudo install -o root -g root -m 0755 scripts/wimp-v4l2-helper /usr/local/bin/wimp-v4l2-helper
 bash -n /usr/local/bin/wimp-v4l2-helper
 
@@ -53,8 +65,8 @@ install -Dm644 scripts/wimp.service.example ~/.config/systemd/user/wimp.service
 ```
 
 ### Add narrow `NOPASSWD` sudoers rule
-```fish
-sudo visudo -f /etc/sudoers.d/wimp-v4l2
+```bash
+sudo nano /etc/sudoers.d/wimp-v4l2
 ```
 
 Add (replace `USER` with your username if different):
@@ -64,13 +76,13 @@ USER ALL=(root) NOPASSWD: /usr/local/bin/wimp-v4l2-helper down
 ```
 
 Lock down permissions and validate:
-```fish
+```bash
 sudo chmod 0440 /etc/sudoers.d/wimp-v4l2
 sudo visudo -cf /etc/sudoers.d/wimp-v4l2
 ```
 
 ### Reload systemd
-```fish
+```bash
 systemctl --user daemon-reload
 ```
 
@@ -80,7 +92,10 @@ systemctl --user daemon-reload
 
 ## 3. Android Build & Launch
 
-```fish
+```bash
+# Get phone serial number first, make sure USB debug enabled in developer setting
+adb devices
+
 set -l serial XXXXXXXXXXXXXXX
 cd android
 gradle assembleDebug
@@ -89,21 +104,22 @@ gradle assembleDebug
 Generated APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 Install, grant camera permission, launch, and verify the abstract UNIX socket (`mycam`):
-```fish
-set -l serial XXXXXXXXXXXXXXX
-set -l apk app/build/outputs/apk/debug/app-debug.apk
+```bash
+# Portable version (works in bash / zsh / fish)
+SERIAL=XXXXXXXXXXXXXXX
+APK=app/build/outputs/apk/debug/app-debug.apk
 
-adb -s $serial forward --remove-all
-adb -s $serial install -r "$apk"
-adb -s $serial shell am force-stop com.wimp.service
-adb -s $serial shell pm grant com.wimp.service android.permission.CAMERA
-adb -s $serial shell am start -n com.wimp.service/.MainActivity
+adb -s "$SERIAL" forward --remove-all
+adb -s "$SERIAL" install -r "$APK"
+adb -s "$SERIAL" shell am force-stop com.wimp.service
+adb -s "$SERIAL" shell pm grant com.wimp.service android.permission.CAMERA
+adb -s "$SERIAL" shell am start -n com.wimp.service/.MainActivity
 sleep 1
-adb -s $serial shell 'grep -i mycam /proc/net/unix || true'
+adb -s "$SERIAL" shell 'grep -i mycam /proc/net/unix || true'
 ```
 
 Start the foreground service directly (optional):
-```fish
+```bash
 set -l serial XXXXXXXXXXXXXXX
 adb -s $serial shell am start-foreground-service -n com.wimp.service/.CamForegroundService
 adb -s $serial shell pidof com.wimp.service
@@ -115,24 +131,24 @@ adb -s $serial shell pidof com.wimp.service
 
 ### Option A: Via `systemd --user` (Recommended)
 Loads `/dev/video10` (`WimpCam`, `exclusive_caps=1`) on start and unloads `v4l2loopback` on stop:
-```fish
+```bash
 systemctl --user start wimp.service
 systemctl --user status wimp.service --no-pager
 ```
 
 Launch the preview/control GUI in another terminal:
-```fish
+```bash
 ./build/gui/wimp-gui
 ```
 
 Stop the daemon and unload `v4l2loopback`:
-```fish
+```bash
 systemctl --user stop wimp.service
 lsmod | grep v4l2loopback   # should output nothing when no app holds /dev/video10
 ```
 
 ### Option B: Manual CLI
-```fish
+```bash
 # Manual forward first:
 adb -s XXXXXXXXXXXXXXX forward tcp:5555 localabstract:mycam
 ./build/daemon/wimp --port 5555
@@ -148,20 +164,27 @@ adb -s XXXXXXXXXXXXXXX forward tcp:5555 localabstract:mycam
 The daemon exposes a newline-delimited ASCII UNIX socket at `/run/user/$UID/wimp.sock` and a seqlock-synchronized preview buffer at `/dev/shm/wimp_preview`.
 
 ### Check status
-```fish
+```bash
 printf "GET_STATUS\n" | socat -t 1 - UNIX-CONNECT:/run/user/(id -u)/wimp.sock
 ```
 
 ### View logs
-```fish
+```bash
 journalctl --user -xeu wimp.service -n 30 --no-pager
 ```
 
 ### If `v4l2loopback` stays loaded after stopping
-```fish
+```bash
 fuser -v /dev/video10
 ```
 Close the app holding `/dev/video10` (e.g., OBS, browser), then run:
-```fish
+```bash
 sudo -n /usr/local/bin/wimp-v4l2-helper down
 ```
+
+## Security notes
+
+- The Android app requests **only** the CAMERA permission and uses an abstract UNIX socket (`mycam`). It does **not** request INTERNET.
+- Host side requires USB debugging (ADB) enabled. Treat the phone as a trusted device.
+- The `sudoers` rule is intentionally narrow — it only allows the two helper commands (`up` / `down`).
+- The control socket lives at `/run/user/$UID/wimp.sock` (user-private) and the SHM preview at `/dev/shm/wimp_preview`.

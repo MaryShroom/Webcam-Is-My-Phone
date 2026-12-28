@@ -8,7 +8,8 @@ Environment=WIMP_V4L2_DEV=/dev/video10
 Environment=WIMP_V4L2_NR=10
 Environment=WIMP_V4L2_LABEL=WimpCam
 ExecStartPre=/usr/bin/sudo -n /usr/local/bin/wimp-v4l2-helper up
-ExecStart=%h/.local/bin/wimp --adb-forward --port 5555
+# Add --serial if you want a fixed device; otherwise the udev watcher will pick it up
+ExecStart=%h/.local/bin/wimp --adb-forward --port 5555 --width 1280 --height 720 --fps 30
 ExecStopPost=-/usr/bin/sudo -n /usr/local/bin/wimp-v4l2-helper down
 Restart=on-failure
 RestartSec=2

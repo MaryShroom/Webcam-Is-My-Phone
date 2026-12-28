@@ -111,6 +111,9 @@ void print_usage(const char* argv0) {
     << "  --serial <id>     ADB device serial\n"
     << "  --adb-forward     Manage adb forward via libudev watcher\n"
     << "  --port <port>     Loopback TCP port (default: 5555)\n"
+    << "  --width <px>      Output width  (default: 1280)\n"
+    << "  --height <px>     Output height (default: 720)\n"
+    << "  --fps <n>         Output FPS    (default: 30)\n"
     << "  --dump-h264       Write Annex-B payloads (SPS_PPS/IDR/P_FRAME) to stdout\n"
     << "  --help            Show this help\n";
 }
@@ -240,6 +243,9 @@ int main(int argc, char** argv) {
     bool manage_adb_forward = false;
     bool dump_h264 = false;
     uint16_t port = kDefaultPort;
+    int out_w = 1280;
+    int out_h = 720;
+    int out_fps = 30;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -251,10 +257,21 @@ int main(int argc, char** argv) {
             dump_h264 = true;
         } else if (arg == "--port" && i + 1 < argc) {
             port = static_cast<uint16_t>(std::stoi(argv[++i]));
+        } else if (arg == "--width" && i + 1 < argc) {
+            out_w = std::stoi(argv[++i]);
+        } else if (arg == "--height" && i + 1 < argc) {
+            out_h = std::stoi(argv[++i]);
+        } else if (arg == "--fps" && i + 1 < argc) {
+            out_fps = std::stoi(argv[++i]);
         } else if (arg == "--help" || arg == "-h") {
             print_usage(argv[0]);
             return 0;
         }
+    }
+
+    if (out_w < 160 || out_h < 120 || out_fps < 1 || out_fps > 60) {
+        std::cerr << "[wimp] invalid --width/--height/--fps\n";
+        return 1;
     }
 
     std::signal(SIGINT, handle_signal);
@@ -264,19 +281,15 @@ int main(int argc, char** argv) {
     UsbForwardWatcher watcher(serial, port, "mycam");
     if (manage_adb_forward) watcher.start();
 
-    constexpr int kOutW = 1280;
-    constexpr int kOutH = 720;
-    constexpr int kOutFps = 30;
-
     wimp::ControlState ctrl_state;
     wimp::ControlServer ctrl_server;
     ctrl_server.start(wimp::ControlServer::default_socket_path(), ctrl_state);
 
-    V4l2Sink sink({.device = "/dev/video10", .width = kOutW, .height = kOutH, .fps = kOutFps});
+    V4l2Sink sink({.device = "/dev/video10", .width = out_w, .height = out_h, .fps = out_fps});
     sink.open();
 
     wimp::ShmPreviewWriter preview;
-    preview.open("/wimp_preview", kOutW, kOutH);
+    preview.open("/wimp_preview", out_w, out_h);
 
     SharedFrameSlot slot;
     AccessUnitQueue au_queue;
@@ -322,8 +335,8 @@ int main(int argc, char** argv) {
                 au.pts_us, decoded, is_hw)) continue;
 
             TransformConfig cfg{
-                .out_width = kOutW,
-                .out_height = kOutH,
+                .out_width = out_w,
+                .out_height = out_h,
                 .rotation = to_rotation_deg(ctrl_state.rotation_deg.load(std::memory_order_acquire)),
                             .mirror_horizontal = ctrl_state.mirror_horizontal.load(std::memory_order_acquire),
                             .letterbox = ctrl_state.letterbox.load(std::memory_order_acquire),
