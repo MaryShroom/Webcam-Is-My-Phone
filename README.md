@@ -42,3 +42,19 @@ set -l serial XXXXXXXXXXXXXXX
 adb -s $serial shell am start-foreground-service -n com.wimp.service/.CamForegroundService
 adb -s $serial shell pidof com.wimp.service
 ``` 
+
+# Setup Camera
+
+Copy `scripts/wimp-v4l2-helper` into `/usr/local/libexec/wimp-v4l2-helper`,owned by root:root, mode 0755.
+
+``` bash
+sudo cp ./scripts/wimp-v4l2-helper /usr/local/libexec/wimp-v4l2-helper
+sudo chown root:root /usr/local/libexec/wimp-v4l2-helper
+sudo chmod 0755 /usr/local/libexec/wimp-v4l2-helper
+bash -n /usr/local/libexec/wimp-v4l2-helper
+``` 
+
+``` bash
+sudo install -d -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 ./scripts/wimp-v4l2-helper /usr/local/libexec/wimp-v4l2-helper
+``` 

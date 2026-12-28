@@ -21,13 +21,13 @@ Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `I
 - [x] Test raw H.264 dump on Linux (`adb forward ... | ffmpeg -i - ...` or custom reader) in Airplane Mode.
 
 ## Phase 3: Virtual Camera Driver / Sink Layer
-- [ ] **Option A (On-demand `v4l2loopback`):**
-  - [ ] Write a small privileged helper or `systemd-run` / `polkit` wrapper for `modprobe v4l2loopback exclusive_caps=1 video_nr=10 card_label="PhoneCam"`.
-  - [ ] Handle `modprobe -r` teardown safely when `/dev/video10` is busy (close writer fd, report status, skip unload if held).
+- [x] **Option A (On-demand `v4l2loopback`):**
+  - [x] Write a small privileged helper or `systemd-run` / `polkit` wrapper for `modprobe v4l2loopback exclusive_caps=1 video_nr=10 card_label="PhoneCam"`.
+  - [x] Handle `modprobe -r` teardown safely when `/dev/video10` is busy (close writer fd, report status, skip unload if held).
 - [ ] **Option B (Custom V4L2 kernel module):**
   - [ ] Implement minimal `videobuf2` capture node + control/ring-buffer interface.
   - [ ] Add DKMS `Makefile` compatible with CachyOS rolling kernels and Ubuntu 24.04 kernels (and MOK signing notes for Secure Boot).
-- [ ] Validate `/dev/video10` with `v4l2-ctl --all` and test capture in Chromium/OBS/PipeWire.
+- [x] Validate `/dev/video10` with `v4l2-ctl --all` and test capture in Chromium/OBS/PipeWire.
 
 ## Phase 4: C++20 Daemon (Decode, Rotate, Pacing, Sink)
 - [ ] Implement socket ingest + ring buffer with drop-to-latest-IDR recovery on stall.

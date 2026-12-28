@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ACTION="${1:-}"
+DEV="/dev/video10"
+
+case "$ACTION" in
+  up)
+    if [ ! -e "$DEV" ]; then
+      modprobe v4l2loopback exclusive_caps=1 video_nr=10 card_label="WimpCam"
+    fi
+    # Optional: allow your desktop user/group to open /dev/video10 without root
+    if [ -e "$DEV" ]; then
+      chgrp video "$DEV" || true
+      chmod 660 "$DEV" || true
+    fi
+    ;;
+  down)
+    [ -e "$DEV" ] || exit 0
+    if fuser -s "$DEV" 2>/dev/null; then
+      echo "busy:$DEV" >&2
+      exit 2
+    fi
+    if grep -q '^v4l2loopback ' /proc/modules; then
+      if ! modprobe -r v4l2loopback 2>/dev/null; then
+        refcnt="$(cat /sys/module/v4l2loopback/refcnt 2>/dev/null || echo '?')"
+        echo "unload_failed:$DEV:refcnt=$refcnt" >&2
+        exit 1
+      fi
+    fi
+    ;;
+  *)
+    echo "usage: $0 {up|down}" >&2
+    exit 1
+    ;;
+esac
