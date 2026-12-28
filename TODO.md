@@ -37,6 +37,6 @@ Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `I
 - [x] Expose local UNIX control socket + shared memory (`shm_open`) preview buffer for the GUI.
 
 ## Phase 5: GUI & Packaging
-- [ ] Build SDL2 + Dear ImGui preview/control window (live texture, FPS/latency readout, reconnect button, camera controls).
-- [ ] Add optional systemd user unit for daemon lifecycle (without leaving virtual camera modules loaded when idle).
+- [x] Build SDL2 + Dear ImGui preview/control window (live texture, FPS/latency readout, reconnect button, camera controls).
+- [x] Add optional systemd user unit for daemon lifecycle (without leaving virtual camera modules loaded when idle).
 - [ ] Stress-test thermal/battery behavior (cap to 720p30/1080p30, screen off, verify multi-hour stability).

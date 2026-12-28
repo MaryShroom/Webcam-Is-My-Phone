@@ -2,3 +2,4 @@ build/
 mock_mycam
 .gradle/
 .kotlin/
+imgui.ini

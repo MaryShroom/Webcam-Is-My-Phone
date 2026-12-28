@@ -2,22 +2,47 @@
 set -euo pipefail
 
 ACTION="${1:-}"
-DEV="/dev/video10"
+DEV="${WIMP_V4L2_DEV:-/dev/video10}"
+VIDEO_NR="${WIMP_V4L2_NR:-10}"
+CARD_LABEL="${WIMP_V4L2_LABEL:-WimpCam}"
+OWNER_USER="${SUDO_USER:-${WIMP_USER:-}}"
+
+wait_for_dev() {
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm settle --timeout=5 || true
+  fi
+  for _ in $(seq 1 30); do
+    [ -e "$DEV" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+apply_perms() {
+  [ -e "$DEV" ] || return 0
+  if [ -n "$OWNER_USER" ] && id "$OWNER_USER" >/dev/null 2>&1; then
+    chown "$OWNER_USER:video" "$DEV" 2>/dev/null || chgrp video "$DEV" || true
+  else
+    chgrp video "$DEV" || true
+  fi
+  chmod 660 "$DEV" || true
+}
 
 case "$ACTION" in
   up)
     if [ ! -e "$DEV" ]; then
-      modprobe v4l2loopback exclusive_caps=1 video_nr=10 card_label="WimpCam"
+      modprobe v4l2loopback \
+        devices=1 \
+        video_nr="$VIDEO_NR" \
+        card_label="$CARD_LABEL" \
+        exclusive_caps=1
+      wait_for_dev
     fi
-    # Optional: allow your desktop user/group to open /dev/video10 without root
-    if [ -e "$DEV" ]; then
-      chgrp video "$DEV" || true
-      chmod 660 "$DEV" || true
-    fi
+    apply_perms
     ;;
   down)
     [ -e "$DEV" ] || exit 0
-    if fuser -s "$DEV" 2>/dev/null; then
+    if command -v fuser >/dev/null 2>&1 && fuser -s "$DEV" 2>/dev/null; then
       echo "busy:$DEV" >&2
       exit 2
     fi
