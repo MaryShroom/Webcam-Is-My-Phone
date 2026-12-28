@@ -1,4 +1,4 @@
-# PhoneCam — USB Android 13 to Linux C++ Webcam TODO
+# WIMP — Webcam Is My Phone — USB Android 13 to Linux C++ Webcam TODO
 
 Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `INTERNET`) -> `adb forward` -> C++20 daemon (FFmpeg/HW decode + V4L2 sink) + SDL2/Dear ImGui GUI, with on-demand `v4l2loopback` or custom V4L2 `vb2` kernel module.
 
@@ -9,9 +9,9 @@ Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `I
 - [x] Create repo layout: `/daemon`, `/gui`, `/android`, `/kmod` (optional), `/scripts`, `TODO.md`.
 
 ## Phase 1: USB Handshake & Framing Protocol
-- [ ] Define shared binary header (`magic`, `msg_type`, `flags`, `pts_us`, `payload_len`) for `HELLO`, `ACK`, `SPS_PPS`, `IDR`, `P_FRAME`, `CTRL`, `PING/PONG`.
+- [x] Define shared binary header (`magic`, `msg_type`, `flags`, `pts_us`, `payload_len`) for `HELLO`, `ACK`, `SPS_PPS`, `IDR`, `P_FRAME`, `CTRL`, `PING/PONG`.
 - [ ] Implement Android `LocalServerSocket("mycam")` accept loop inside a Foreground Service + `PARTIAL_WAKE_LOCK`.
-- [ ] Run the PC <-> Android handshake test over `adb forward tcp:5555 localabstract:mycam` and verify clean disconnect/reconnect.
+- [x] Run the PC <-> Android handshake test over `adb forward tcp:5555 localabstract:mycam` and verify clean disconnect/reconnect.
 - [ ] Add `libudev` / `adb` reconnect watcher on Linux so random Android reboots do not crash the daemon.
 
 ## Phase 2: Android Camera2 + MediaCodec Annex-B Streamer
