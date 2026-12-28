@@ -29,17 +29,21 @@ class CamForegroundService : Service() {
         private const val SOCKET_NAME = "mycam"
         private const val HEADER_SIZE = 24
         private const val MSG_HELLO: Short = 1
-            private const val MSG_ACK: Short = 2
-                private const val MSG_PONG: Short = 8
+        private const val MSG_ACK: Short = 2
+        private const val MSG_PING: Int = 7
+        private const val MSG_PONG: Short = 8
 
-                    const val ACTION_START = "com.wimp.service.START"
-                    const val ACTION_STOP = "com.wimp.service.STOP"
+        const val ACTION_START = "com.wimp.service.START"
+        const val ACTION_STOP = "com.wimp.service.STOP"
     }
 
     private val running = AtomicBoolean(false)
     private var serverSocket: LocalServerSocket? = null
     private var acceptThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    @Volatile private var activeStreamer: CameraStreamer? = null
+    @Volatile private var activeClient: LocalSocket? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -86,22 +90,26 @@ class CamForegroundService : Service() {
                     server.accept()
                 } catch (e: Exception) {
                     if (running.get()) Log.w(TAG, "accept error: ${e.message}")
-                        break
+                    break
                 }
                 handleClient(client)
             }
         } catch (e: Exception) {
             Log.e(TAG, "failed to bind localabstract:$SOCKET_NAME", e)
         } finally {
+            stopActiveSession()
             runCatching { serverSocket?.close() }
             serverSocket = null
         }
     }
 
     private fun handleClient(client: LocalSocket) {
-        client.use { sock ->
-            val input = DataInputStream(sock.inputStream)
-            val output = DataOutputStream(sock.outputStream)
+        stopActiveSession()
+        activeClient = client
+
+        try {
+            val input = DataInputStream(client.inputStream)
+            val output = DataOutputStream(client.outputStream)
 
             while (running.get()) {
                 val hdrBytes = ByteArray(HEADER_SIZE)
@@ -146,15 +154,36 @@ class CamForegroundService : Service() {
                         output.write(ackHdr)
                         output.write(ackPayload)
                         output.flush()
+
+                        // Hand off socket ownership completely to CameraStreamer.
+                        val streamer = CameraStreamer(this, client)
+                        activeStreamer = streamer
+                        streamer.start()
+                        streamer.join()
+                        return
                     }
-                    7 -> { // PING -> PONG
+                    MSG_PING -> {
                         val pongHdr = buildHeader(MSG_PONG, flags, ptsUs, 0, reserved)
                         output.write(pongHdr)
                         output.flush()
                     }
                 }
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "client session ended: ${e.message}")
+        } finally {
+            stopActiveSession()
         }
+    }
+
+    private fun stopActiveSession() {
+        val streamer = activeStreamer
+        activeStreamer = null
+        streamer?.stop()
+
+        val client = activeClient
+        activeClient = null
+        runCatching { client?.close() }
     }
 
     private fun buildHeader(
@@ -190,14 +219,15 @@ class CamForegroundService : Service() {
 
     private fun buildNotification(): Notification =
         Notification.Builder(this, CHANNEL_ID)
-        .setContentTitle("PhoneCam active")
-        .setContentText("Listening on localabstract:mycam")
-        .setSmallIcon(android.R.drawable.ic_menu_camera)
-        .setOngoing(true)
-        .build()
+            .setContentTitle("PhoneCam active")
+            .setContentText("Listening on localabstract:mycam")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setOngoing(true)
+            .build()
 
     override fun onDestroy() {
         running.set(false)
+        stopActiveSession()
         runCatching { serverSocket?.close() }
         acceptThread?.interrupt()
         wakeLock?.let {

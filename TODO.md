@@ -15,10 +15,10 @@ Architecture: Android 13 Foreground Service (`LocalServerSocket("mycam")`, no `I
 - [x] Add `libudev` / `adb` reconnect watcher on Linux so random Android reboots do not crash the daemon.
 
 ## Phase 2: Android Camera2 + MediaCodec Annex-B Streamer
-- [ ] Configure `Camera2` capture session -> `MediaCodec` (`video/avc`, `KEY_LOW_LATENCY = 1`, CBR, short I-frame interval).
-- [ ] Prepend SPS/PPS on stream start and on format changes; tag keyframes (`IDR`) and timestamps.
-- [ ] Add bidirectional control parser on the socket (`EXPOSURE`, `ISO`, `AF_LOCK`, `TORCH`, `ZOOM`, `BITRATE`, `CAM_SWITCH`).
-- [ ] Test raw H.264 dump on Linux (`adb forward ... | ffmpeg -i - ...` or custom reader) in Airplane Mode.
+- [x] Configure `Camera2` capture session -> `MediaCodec` (`video/avc`, `KEY_LOW_LATENCY = 1`, CBR, short I-frame interval).
+- [x] Prepend SPS/PPS on stream start and on format changes; tag keyframes (`IDR`) and timestamps.
+- [x] Add bidirectional control parser on the socket (`EXPOSURE`, `ISO`, `AF_LOCK`, `TORCH`, `ZOOM`, `BITRATE`, `CAM_SWITCH`).
+- [x] Test raw H.264 dump on Linux (`adb forward ... | ffmpeg -i - ...` or custom reader) in Airplane Mode.
 
 ## Phase 3: Virtual Camera Driver / Sink Layer
 - [ ] **Option A (On-demand `v4l2loopback`):**

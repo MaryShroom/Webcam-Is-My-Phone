@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <netinet/in.h>
@@ -26,6 +27,15 @@ std::atomic<bool> g_running{true};
 
 void handle_signal(int) {
     g_running.store(false, std::memory_order_relaxed);
+}
+
+void print_usage(const char* argv0) {
+    std::cerr << "Usage: " << argv0 << " [options]\n"
+    << "  --serial <id>     ADB device serial\n"
+    << "  --adb-forward     Manage adb forward via libudev watcher\n"
+    << "  --port <port>     Loopback TCP port (default: 5555)\n"
+    << "  --dump-h264       Write Annex-B payloads (SPS_PPS/IDR/P_FRAME) to stdout\n"
+    << "  --help            Show this help\n";
 }
 
 bool send_all(int fd, const uint8_t* data, size_t len) {
@@ -64,7 +74,7 @@ int connect_loopback(const char* ip, uint16_t port) {
     if (fd < 0) return -1;
 
     timeval tv{};
-    tv.tv_sec = 3;
+    tv.tv_sec = 10;
     tv.tv_usec = 0;
     ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -123,7 +133,7 @@ bool perform_handshake(int fd) {
     }
 
     std::string note(payload.begin(), payload.end());
-    std::cout << "[proto] handshake OK (payload=\"" << note << "\")\n";
+    std::cerr << "[proto] handshake OK (payload=\"" << note << "\")\n";
     return true;
 }
 
@@ -132,6 +142,7 @@ bool perform_handshake(int fd) {
 int main(int argc, char** argv) {
     std::string serial;
     bool manage_adb_forward = false;
+    bool dump_h264 = false;
     uint16_t port = kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -140,8 +151,13 @@ int main(int argc, char** argv) {
             serial = argv[++i];
         } else if (arg == "--adb-forward") {
             manage_adb_forward = true;
+        } else if (arg == "--dump-h264") {
+            dump_h264 = true;
         } else if (arg == "--port" && i + 1 < argc) {
             port = static_cast<uint16_t>(std::stoi(argv[++i]));
+        } else if (arg == "--help" || arg == "-h") {
+            print_usage(argv[0]);
+            return 0;
         }
     }
 
@@ -175,18 +191,15 @@ int main(int argc, char** argv) {
         if (!perform_handshake(fd)) {
             std::cerr << "[net] handshake failed, closing socket\n";
             ::close(fd);
-            if (manage_adb_forward) {
-                watcher.request_rearm("handshake-failed");
-            }
+            if (manage_adb_forward) watcher.request_rearm("handshake-failed");
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
 
-        // Frame read loop (placeholder until Phase 2 feeds H.264/HEVC packets)
         while (g_running.load(std::memory_order_relaxed)) {
             std::array<uint8_t, mycam::kHeaderSize> hdr_wire{};
             if (!recv_exact(fd, hdr_wire.data(), hdr_wire.size())) {
-                std::cout << "[net] peer disconnected, reconnecting...\n";
+                std::cerr << "[net] peer disconnected, reconnecting...\n";
                 break;
             }
 
@@ -203,20 +216,33 @@ int main(int argc, char** argv) {
             std::vector<uint8_t> payload(hdr.payload_len);
             if (hdr.payload_len > 0 && !recv_exact(fd, payload.data(), payload.size())) break;
 
-            if (hdr.msg_type == mycam::MsgType::Ping) {
-                mycam::PacketHeader pong = hdr;
-                pong.msg_type = mycam::MsgType::Pong;
-                pong.payload_len = 0;
-                std::array<uint8_t, mycam::kHeaderSize> pong_wire{};
-                mycam::encode_header(pong, pong_wire.data());
-                if (!send_all(fd, pong_wire.data(), pong_wire.size())) break;
+            switch (hdr.msg_type) {
+                case mycam::MsgType::SpsPps:
+                case mycam::MsgType::Idr:
+                case mycam::MsgType::PFrame:
+                    if (dump_h264 && !payload.empty()) {
+                        std::fwrite(payload.data(), 1, payload.size(), stdout);
+                        std::fflush(stdout);
+                    }
+                    break;
+                case mycam::MsgType::Ping: {
+                    mycam::PacketHeader pong = hdr;
+                    pong.msg_type = mycam::MsgType::Pong;
+                    pong.payload_len = 0;
+                    std::array<uint8_t, mycam::kHeaderSize> pong_wire{};
+                    mycam::encode_header(pong, pong_wire.data());
+                    if (!send_all(fd, pong_wire.data(), pong_wire.size())) {
+                        g_running.store(false, std::memory_order_relaxed);
+                    }
+                    break;
+                }
+                default:
+                    break;
             }
         }
 
         ::close(fd);
-        if (manage_adb_forward) {
-            watcher.request_rearm("peer-eof");
-        }
+        if (manage_adb_forward) watcher.request_rearm("peer-eof");
     }
 
     watcher.stop();

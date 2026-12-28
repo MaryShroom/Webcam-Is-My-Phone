@@ -23,3 +23,22 @@ gradle assembleDebug
 ``` 
 
 Generated APK location `app/build/outputs/apk/debug/app-debug.apk`
+
+``` bash
+set -l serial XXXXXXXXXXXXXXX
+set -l apk app/build/outputs/apk/debug/app-debug.apk
+adb -s $serial forward --remove-all
+adb -s $serial install -r "$apk"
+adb -s $serial shell am force-stop com.wimp.service
+adb -s $serial shell pm grant com.wimp.service android.permission.CAMERA
+adb -s $serial shell am start -n com.wimp.service/.MainActivity
+sleep 1
+adb -s $serial shell 'grep -i mycam /proc/net/unix || true'
+adb -s $serial forward tcp:5555 localabstract:mycam
+``` 
+
+``` bash
+set -l serial XXXXXXXXXXXXXXX
+adb -s $serial shell am start-foreground-service -n com.wimp.service/.CamForegroundService
+adb -s $serial shell pidof com.wimp.service
+``` 

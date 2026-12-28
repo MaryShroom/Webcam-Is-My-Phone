@@ -22,7 +22,7 @@
         <service
             android:name=".CamForegroundService"
             android:enabled="true"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="camera" />
     </application>
 </manifest>
