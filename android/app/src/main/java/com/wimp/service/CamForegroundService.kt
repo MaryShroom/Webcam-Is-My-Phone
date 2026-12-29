@@ -192,7 +192,7 @@ class CamForegroundService : Service() {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "client session ended: ${e.message}")
+            Log.w(TAG, "client session ended", e)
         } finally {
             stopActiveSession()
         }

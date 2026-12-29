@@ -24,6 +24,7 @@ struct ControlState {
     std::atomic<int> pending_cam_action{0};  // 0 = none, 1 = toggle, 2 = cycle_back, 3 = set_front, 4 = set_back
     std::mutex serial_mtx;
     std::string adb_serial;
+    std::atomic<uint64_t> serial_epoch{0};
     std::atomic<bool> rearm_adb_requested{false};
 };
 

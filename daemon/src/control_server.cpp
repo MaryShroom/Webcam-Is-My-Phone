@@ -279,6 +279,7 @@ std::string ControlServer::execute_command(const std::string& line) {
             std::lock_guard<std::mutex> lk(state_->serial_mtx);
             state_->adb_serial = serial;
         }
+        state_->serial_epoch.fetch_add(1, std::memory_order_release);
         state_->rearm_adb_requested.store(true, std::memory_order_release);
         return "OK serial=" + serial;
     }

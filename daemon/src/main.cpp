@@ -317,6 +317,7 @@ int main(int argc, char** argv) {
             if (!au_queue.pop(au, do_flush)) break;
 
             if (do_flush) decoder.flush();
+            cached_sps_pps.clear();
 
             if (au.data.empty()) continue;
 
@@ -398,10 +399,20 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
-
+        
+        const uint64_t session_serial_epoch = ctrl_state.serial_epoch.load(std::memory_order_acquire);
         bool session_ok = true;
         std::mutex fd_send_mtx;
+        bool serial_switched = false;
         while (g_running.load(std::memory_order_relaxed)) {
+            if (ctrl_state.serial_epoch.load(std::memory_order_acquire) != session_serial_epoch) {
+                std::cerr << "[net] serial changed, dropping active socket\n";
+                au_queue.request_flush_and_drop_stale();
+                ::shutdown(fd, SHUT_RDWR);
+                serial_switched = true;
+                break;
+            }
+
             const int action = ctrl_state.pending_cam_action.exchange(0, std::memory_order_acq_rel);
             const char* ctrl_payload = nullptr;
             switch (action) {
@@ -482,7 +493,9 @@ int main(int argc, char** argv) {
 
         au_queue.request_flush_and_drop_stale();
         ::close(fd);
-        if (manage_adb_forward) watcher.request_rearm("peer-eof");
+        if (manage_adb_forward) watcher.request_rearm(serial_switched ? "serial-switch" : "peer-eof");
+        if (serial_switched && manage_adb_forward)
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 
     g_running.store(false, std::memory_order_release);

@@ -106,20 +106,26 @@ bool UsbForwardWatcher::apply_forward() const {
     }
 
     const std::string port_str = std::to_string(host_port_);
+
+    // Best-effort clear so stale tcp:<port> bindings do not linger across serial swaps.
+    std::string remove_out;
+    const std::string remove_cmd = "adb forward --remove tcp:" + port_str + " 2>&1";
+    (void)run_cmd_capture(remove_cmd, remove_out);
+
     std::string cmd;
     if (serial_snapshot.empty()) {
         cmd = "adb forward tcp:" + port_str +
-        " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
     } else {
         cmd = "adb -s " + shell_quote(serial_snapshot) +
-        " forward tcp:" + port_str +
-        " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
+              " forward tcp:" + port_str +
+              " localabstract:" + shell_quote(abstract_name_) + " 2>&1";
     }
     std::string out;
     const int rc = run_cmd_capture(cmd, out);
     if (rc == 0) {
         std::cerr << "[adb] forward armed tcp:" << port_str
-        << " -> localabstract:" << abstract_name_ << "\n";
+                  << " -> localabstract:" << abstract_name_ << "\n";
         return true;
     }
     std::cerr << "[adb] forward failed (rc=" << rc << "): " << out << "\n";
